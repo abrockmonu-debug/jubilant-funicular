@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Evolution Grid: Rank Up Edition</title>
+    <style>
+        body {
+            margin: 0; background-color: #0f172a; display: flex; align-items: center; 
+            justify-content: center; height: 100vh; overflow: hidden;
+            font-family: 'Segoe UI', sans-serif; color: #f8fafc; touch-action: none;
+        }
+        .main-layout { display: flex; gap: 20px; align-items: stretch; height: 90vh; }
+        
+        .hall-of-fame {
+            width: 320px; background: #1e293b; border: 4px solid #334155;
+            border-radius: 12px; display: flex; flex-direction: column; overflow: hidden;
+        }
+        .hall-of-fame h2 { background: #fbbf24; color: #0f172a; margin: 0; padding: 12px; font-size: 14px; text-align: center; }
+        .lb-scroll { flex-grow: 1; overflow-y: auto; background: #0f172a; }
+        table { width: 100%; border-collapse: collapse; font-size: 10px; }
+        th { background: #334155; padding: 8px; position: sticky; top: 0; }
+        td { padding: 10px 5px; border-bottom: 1px solid #1e293b; text-align: center; transition: background 0.3s; }
+        
+        /* YOU Highlight & Rank Up Flash */
+        .player-row { background: rgba(56, 189, 248, 0.3) !important; color: #38bdf8 !important; font-weight: bold; }
+        .flash-up { animation: rankFlash 0.6s ease-out; }
+        @keyframes rankFlash { 0% { background: #fff; } 100% { background: rgba(56, 189, 248, 0.3); } }
+
+        .game-column { display: flex; flex-direction: column; align-items: center; min-width: 320px; }
+        .stats-bar { width: 100%; display: flex; justify-content: space-between; margin-bottom: 10px; font-weight: bold; }
+        
+        .canvas-container { position: relative; }
+        canvas { background-color: #1e293b; border: 6px solid #334155; border-radius: 12px; }
+
+        .powers-sidebar { display: flex; flex-direction: column; gap: 12px; }
+        .next-box { background: #1e293b; border: 3px solid #fbbf24; border-radius: 8px; padding: 5px; text-align: center; width: 60px; }
+        .swap-item { font-size: 24px; cursor: pointer; background: #334155; border: 2px solid #38bdf8; border-radius: 8px; padding: 10px; text-align: center; }
+        .swap-item.active { background: #38bdf8; color: #0f172a; }
+
+        #ui-overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            background: rgba(15, 23, 42, 0.92); z-index: 10; border-radius: 8px;
+        }
+        .btn { background: #38bdf8; color: #0f172a; border: none; padding: 14px 35px; font-weight: bold; border-radius: 8px; cursor: pointer; }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <div class="main-layout">
+        <div class="hall-of-fame">
+            <h2>🏆 HALL OF FAME</h2>
+            <div class="lb-scroll" id="lb-scroll">
+                <table>
+                    <thead><tr><th>Rank</th><th>Player</th><th>Block</th><th>Score</th></tr></thead>
+                    <tbody id="lb-body"></tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="game-column">
+            <div class="stats-bar">
+                <div id="mode-label">MODE: DROP</div>
+                <div style="color: #fbbf24">SCORE: <span id="score">0</span></div>
+                <div style="color: #38bdf8">🕒 <span id="timer">00:00</span></div>
+            </div>
+
+            <div class="canvas-container">
+                <canvas id="gridCanvas"></canvas>
+                <div id="ui-overlay">
+                    <h1 id="over-txt" class="hidden" style="color:#ef4444">GAME OVER</h1>
+                    <button class="btn" id="play-btn">PLAY</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="powers-sidebar">
+            <div class="next-box">
+                <div style="font-size: 10px; color: #fbbf24;">NEXT</div>
+                <canvas id="next-canvas" width="45" height="45"></canvas>
+            </div>
+            <div class="swap-item" id="btn-transmute">🔂</div>
+            <div class="swap-item" id="btn-switch">🔄</div>
+            <div class="swap-item" id="btn-reroll">🔁</div>
+            <div class="swap-item" id="btn-mode">🔃</div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gridCanvas');
+        const ctx = canvas.getContext('2d');
+        const nCanvas = document.getElementById('next-canvas');
+        const nCtx = nCanvas.getContext('2d');
+        const rows = 6, cols = 5, cellSize = 60;
+        canvas.width = cols * cellSize; canvas.height = rows * cellSize;
+
+        let grid = [], score = 0, isPlaying = false, startTime = 0;
+        let nextValue = 2, sessionMaxBlock = 0, currentRank = 101;
+        let activePower = null, selectedBlock = null, gameMode = 'DROP';
+
+        const COLORS = { 2: "#ef4444", 4: "#f97316", 8: "#f59e0b", 16: "#10b981", 32: "#06b6d4", 64: "#3b82f6", 128: "#6366f1", 256: "#8b5cf6", 512: "#d946ef", 1024: "#ec4899", 2048: "#84cc16" };
+        let leaderboardData = Array.from({length: 100}, (_, i) => ({ name: `Player_${i+1}`, maxBlock: Math.pow(2, 12 - Math.floor(i/10)), score: 100000 - (i*900), isUser: false }));
+
+        function playRankUpSound() {
+            try {
+                const audio = new (window.AudioContext || window.webkitAudioContext)();
+                const osc = audio.createOscillator();
+                const g = audio.createGain();
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(440, audio.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(880, audio.currentTime + 0.2);
+                g.gain.exponentialRampToValueAtTime(0.01, audio.currentTime + 0.3);
+                osc.connect(g); g.connect(audio.destination);
+                osc.start(); osc.stop(audio.currentTime + 0.3);
+            } catch(e){}
+        }
+
+        function updateHallOfFame() {
+            const body = document.getElementById('lb-body');
+            body.innerHTML = "";
+            let displayList = [...leaderboardData.filter(p => !p.isUser), { name: "YOU", maxBlock: sessionMaxBlock, score: score, isUser: true }];
+            displayList.sort((a, b) => b.maxBlock - a.maxBlock || b.score - a.score);
+            
+            let newRank = displayList.findIndex(p => p.isUser) + 1;
+            if(isPlaying && newRank < currentRank) {
+                playRankUpSound();
+                currentRank = newRank;
+            }
+
+            displayList.slice(0, 100).forEach((p, i) => {
+                let tr = document.createElement('tr');
+                if(p.isUser) tr.className = "player-row" + (isPlaying ? " flash-up" : "");
+                tr.innerHTML = `<td>${i+1}</td><td>${p.name}</td><td>${p.maxBlock}</td><td>${p.score}</td>`;
+                body.appendChild(tr);
+            });
+        }
+
+        function initGame() {
+            grid = Array(rows).fill().map(() => Array(cols).fill(0));
+            score = 0; sessionMaxBlock = 0; currentRank = 101; isPlaying = true; startTime = Date.now();
+            document.getElementById('ui-overlay').classList.add('hidden');
+            document.getElementById('over-txt').classList.add('hidden');
+            updateHallOfFame(); draw(); drawNext();
+            setInterval(() => { if(isPlaying) { let d = Math.floor((Date.now()-startTime)/1000); document.getElementById('timer').innerText = `${Math.floor(d/60).toString().padStart(2,'0')}:${(d%60).toString().padStart(2,'0')}`; }}, 1000);
+        }
+
+        function draw() {
+            ctx.clearRect(0,0,canvas.width, canvas.height);
+            grid.forEach((rArr, r) => rArr.forEach((val, c) => {
+                ctx.fillStyle = val ? (COLORS[val] || "#475569") : "#2d3748";
+                if(selectedBlock?.r === r && selectedBlock?.c === c) ctx.fillStyle = "#fff";
+                ctx.beginPath(); ctx.roundRect(c*60+4, r*60+4, 52, 52, 8); ctx.fill();
+                if(val) { ctx.fillStyle = (selectedBlock?.r === r && selectedBlock?.c === c) ? "#000" : "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = "bold 16px Arial"; ctx.fillText(val, c*60+30, r*60+30); }
+            }));
+        }
+
+        function drawNext() {
+            nCtx.clearRect(0,0,45,45); nCtx.fillStyle = COLORS[nextValue]; nCtx.beginPath(); nCtx.roundRect(5,5,35,35,5); nCtx.fill();
+            nCtx.fillStyle="white"; nCtx.font="bold 14px Arial"; nCtx.textAlign="center"; nCtx.textBaseline="middle"; nCtx.fillText(nextValue, 22, 22);
+        }
+
+        function processMerges() {
+            let merged = false;
+            for(let r=rows-1; r>=0; r--) {
+                for(let c=0; c<cols; c++) {
+                    if(!grid[r][c]) continue;
+                    if(c < cols-1 && grid[r][c] === grid[r][c+1]) { grid[r][c+1]*=2; grid[r][c]=0; score+=grid[r][c+1]; merged=true; if(grid[r][c+1]>sessionMaxBlock) sessionMaxBlock=grid[r][c+1]; }
+                    if(r > 0 && grid[r][c] === grid[r-1][c]) { grid[r][c]*=2; grid[r-1][c]=0; score+=grid[r][c]; merged=true; if(grid[r][c]>sessionMaxBlock) sessionMaxBlock=grid[r][c]; }
+                }
+            }
+            for(let c=0; c<cols; c++) { let col = grid.map(row => row[c]).filter(v => v); while(col.length < rows) col.unshift(0); for(let r=0; r<rows; r++) grid[r][c] = col[r]; }
+            document.getElementById('score').innerText = score;
+            if(merged) { setTimeout(() => { processMerges(); draw(); }, 120); }
+            else { if(grid[0].some(v => v !== 0)) { isPlaying = false; document.getElementById('ui-overlay').classList.remove('hidden'); document.getElementById('over-txt').classList.remove('hidden'); } updateHallOfFame(); }
+        }
+
+        canvas.addEventListener('mousedown', (e) => {
+            if(!isPlaying) return;
+            const rect = canvas.getBoundingClientRect();
+            const col = Math.floor((e.clientX - rect.left) / (rect.width / cols));
+            const row = Math.floor((e.clientY - rect.top) / (rect.height / rows));
+
+            if(activePower === 'TRANSMUTE') { if(grid[row][col]) { grid[row][col] = Math.pow(2, Math.floor(Math.random()*4)+1); activePower = null; }}
+            else if(activePower === 'SWITCH') { if(!selectedBlock) selectedBlock = {r: row, c: col}; else { let temp = grid[row][col]; grid[row][col] = grid[selectedBlock.r][selectedBlock.c]; grid[selectedBlock.r][selectedBlock.c] = temp; selectedBlock = null; activePower = null; }}
+            else { for(let r=rows-1; r>=0; r--) { if(grid[r][col] === 0) { grid[r][col] = nextValue; nextValue = Math.pow(2, Math.floor(Math.random()*4)+1); break; }}}
+            document.querySelectorAll('.swap-item').forEach(i => i.classList.remove('active'));
+            processMerges(); draw(); drawNext();
+        });
+
+        document.getElementById('play-btn').onclick = initGame;
+        document.getElementById('btn-transmute').onclick = (e) => { e.stopPropagation(); activePower = 'TRANSMUTE'; document.getElementById('btn-transmute').classList.add('active'); };
+        document.getElementById('btn-switch').onclick = (e) => { e.stopPropagation(); activePower = 'SWITCH'; document.getElementById('btn-switch').classList.add('active'); };
+        document.getElementById('btn-reroll').onclick = (e) => { e.stopPropagation(); nextValue = Math.pow(2, Math.floor(Math.random()*4)+1); drawNext(); };
+        document.getElementById('btn-mode').onclick = (e) => { e.stopPropagation(); gameMode = (gameMode === 'DROP' ? 'SLIDE' : 'DROP'); document.getElementById('mode-label').innerText = "MODE: " + gameMode; };
+        updateHallOfFame();
+    </script>
+</body>
+</html>
